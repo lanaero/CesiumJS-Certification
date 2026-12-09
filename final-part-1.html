@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CesiumJS Certification Part 1</title>
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.133/Build/Cesium/Cesium.js"></script>
+    <script src="https://unpkg.com/satellite.js@5.0.0/dist/satellite.min.js"></script>
+    <link href="https://cesium.com/downloads/cesiumjs/releases/1.133/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+    <style>
+      .overlay {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        background: rgba(0,0,0,0.5);
+        color: #ffffff;
+        padding: 8px;
+        border-radius: 6px;
+        font-family: sans-serif;
+        z-index: 2;
+        font-size: 12px;
+        max-height: calc(100vh - 100px);
+        overflow-y: auto;
+      }
+      .overlay fieldset { margin: 10px 0; border: 1px solid #999; }
+      .overlay legend { font-weight: bold; }
+      .overlay input { width: 75px; margin: 3px 0; }
+      .overlay th, .overlay td { padding: 3px 6px; text-align: left; }
+      #sensorStatuses { margin-top: 10px; padding-top: 6px; border-top: 1px solid #777; }
+      .status-bad { color: #ff7070; }
+      .status-good { color: #70ef90; }
+      html, body, #cesiumContainer {
+        width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="cesiumContainer"></div>
+    <div class="overlay">
+      CesiumJS Certification<br>
+      <br>
+      Written by Lance Ayers<br>
+      <br>
+      <label for="satSelect">Follow observer:</label>
+      <select id="satSelect">
+        <option value="" disabled>Select observer</option>
+      </select>
+      <button id="earthView" type="button">Earth View</button>
+      <fieldset>
+      <legend>Observers</legend>
+      <label for="sensorFov">Square camera FOV per side (degrees):</label>
+      <input id="sensorFov" type="number" min="0.1" max="179" step="0.1" value="20" required>
+      <br>
+      <label for="limitingMagnitude">Limiting apparent magnitude:</label>
+      <input id="limitingMagnitude" type="number" step="0.1" value="15" required>
+      <br>
+      <label for="sunExclusionAngle">Sun exclusion half-angle (degrees):</label>
+      <input id="sunExclusionAngle" type="number" min="0" max="180" step="0.5" value="30">
+      <br>
+      <label for="earthExclusionAngle">Earth exclusion half-angle (degrees):</label>
+      <input id="earthExclusionAngle" type="number" min="0" max="180" step="0.5" value="10">
+      <div id="sensorStatuses" role="status"></div>
+      </fieldset>
+      <fieldset>
+      <legend>Targets</legend>
+      <label for="targetSelect">Target:</label>
+      <select id="targetSelect"></select>
+      <br>
+      <label for="targetRadius">Effective radius (m):</label>
+      <input id="targetRadius" type="number" min="0.01" step="any" required>
+      <br>
+      <label for="targetReflectivity">Reflectivity:</label>
+      <input id="targetReflectivity" type="number" min="0" max="1" step="any" required>
+      <table>
+        <thead><tr><th>Target</th><th>Status</th><th>Magnitude</th><th>Time detected (h)</th></tr></thead>
+        <tbody id="pairResults"></tbody>
+      </table>
+      </fieldset>
+    </div>
+    <script type="module">
+      Cesium.Ion.defaultAccessToken = 'INSERT ACCESS TOKEN HERE';
+
+      const viewer = new Cesium.Viewer("cesiumContainer", {
+        shouldAnimate: true,
+        navigationInstructionsInitiallyVisible: false
+      });
+      viewer.allowDataSourcesToSuspendAnimation = false;
+      viewer.scene.globe.enableLighting = true;
+      // Constants and simulation settings
+      const SOLAR_IRRADIANCE_W_M2 = 1366.1;
+      const sensorParameters = { halfAngleRad: Cesium.Math.toRadians(10), limitingMagnitude: 15 };
+      const overexposureAngles = { sun: Cesium.Math.toRadians(30), earth: Cesium.Math.toRadians(10) };
+
+      // Satellite catalog with TLEs extracted from Celestrak
+      const sat_catalog = [
+        // Target satellites in LEO
+        {
+          name: "ISS",
+          noradId: 25544,
+          tle1: "1 25544U 98067A   26342.55151329  .00008727  00000+0  16183-3 0  9993",
+          tle2: "2 25544  51.6297 157.1520 0007323 108.1896 251.9890 15.49790121598781",
+          color: Cesium.Color.YELLOW,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "LANDSAT 8",
+          noradId: 39084,
+          tle1: "1 39084U 13008A   26342.78933171  .00000303  00000+0  77314-4 0  9993",
+          tle2: "2 39084  98.2122  50.6649 0001211  92.4951 267.6386 14.57106462723326",
+          color: Cesium.Color.GREEN,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "NOAA 21",
+          noradId: 54234,
+          tle1: "1 54234U 22150A   26342.83587014  .00000047  00000+0  43203-4 0  9997",
+          tle2: "2 54234  98.7244 278.8046 0002735  66.2264 293.9199 14.19562881211328",
+          color: Cesium.Color.CYAN,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "HST",
+          noradId: 20580,
+          tle1: "1 20580U 90037B   26342.63579169  .00006644  00000+0  19785-3 0  9999",
+          tle2: "2 20580  28.4750 326.6686 0001776 286.9990  73.0412 15.32559497815342",
+          color: Cesium.Color.ORANGE,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "AQUA",
+          noradId: 27424,
+          tle1: "1 27424U 02022A   26342.88702009  .00000745  00000+0  15751-3 0  9993",
+          tle2: "2 27424  98.4518 315.8948 0001641  94.2623 296.2980 14.62311782308802",
+          color: Cesium.Color.LIGHTBLUE,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "SENTINEL-1A",
+          noradId: 39634,
+          tle1: "1 39634U 14016A   26342.40344687  .00001033  00000+0  21689-3 0  9995",
+          tle2: "2 39634  98.1562 347.2061 0001645 134.3668 225.7669 14.61690735675432",
+          color: Cesium.Color.LIME,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "NOAA 20",
+          noradId: 43013,
+          tle1: "1 43013U 17073A   26342.80562339  .00000053  00000+0  45914-4 0  9996",
+          tle2: "2 43013  98.7381 280.7385 0001799 102.6247 257.5130 14.19553694469245",
+          color: Cesium.Color.SALMON,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "SUOMI NPP",
+          noradId: 37849,
+          tle1: "1 37849U 11061A   26341.67735046  .00000719  00000+0  11238-3 0  9998",
+          tle2: "2 37849  98.8156 281.8069 0201558 236.9122 121.2586 14.63977989783073",
+          color: Cesium.Color.GOLD,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "SENTINEL-2A",
+          noradId: 40697,
+          tle1: "1 40697U 15028A   26342.82991689  .00000116  00000+0  60973-4 0  9997",
+          tle2: "2 40697  98.5656  55.1171 0001250  93.5210 266.6116 14.30822890598709",
+          color: Cesium.Color.VIOLET,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+        {
+          name: "TIANGONG",
+          noradId: 48274,
+          tle1: "1 48274U 21035A   26342.69740764  .00020504  00000+0  24798-3 0  9999",
+          tle2: "2 48274  41.4712 341.4300 0007401  25.6818 334.4387 15.60177944320420",
+          color: Cesium.Color.WHITE,
+          role: "target",
+          radiusM: 2.5,
+          reflectivity: 0.2
+        },
+
+        // Observer satellites in GEO, space approximately 120 degrees apart in phase
+        {
+          name: "GOES 19",
+          noradId: 60133,
+          tle1: "1 60133U 24119A   26342.58815800 -.00000232  00000+0  00000+0 0  9998",
+          tle2: "2 60133   0.0195 152.3584 0000900 166.6585 254.8959  1.00272564  8719",
+          color: Cesium.Color.MAGENTA,
+          role: "observer"
+        },
+        {
+          name: "AZERSPACE 2",
+          noradId: 43632,
+          tle1: "1 43632U 18074A   26342.71246560  .00000153  00000+0  00000+0 0  9993",
+          tle2: "2 43632   0.0179 319.8645 0001178 301.4021 117.8140  1.00271935 30194",
+          color: Cesium.Color.DEEPSKYBLUE,
+          role: "observer"
+        },
+        {
+          name: "ELEKTRO-L 4",
+          noradId: 55506,
+          tle1: "1 55506U 23016A   26342.32523001 -.00000041  00000+0  00000+0 0  9990",
+          tle2: "2 55506   0.0789  84.9029 0001787 161.0305 114.0624  1.00271206 14088",
+          color: Cesium.Color.ORANGERED,
+          role: "observer"
+        }
+      ];
+
+
+      const observers = sat_catalog.filter(sat => sat.role === "observer");
+      const targets = sat_catalog.filter(sat => sat.role === "target");
+      const satSelect = document.getElementById("satSelect");
+      const targetSelect = document.getElementById("targetSelect");
+
+      // Convert ECI kilometers to Cesium Earth-fixed meters
+      function eciToCesium(eci, gmst) {
+        const ecf = satellite.eciToEcf(eci, gmst);
+        return new Cesium.Cartesian3(
+          ecf.x * 1000,
+          ecf.y * 1000,
+          ecf.z * 1000
+        );
+      }
+
+      // Create a satellite entity
+      function createSatelliteEntity(satrec, name, color, start, stop, info) {
+        const position = new Cesium.SampledPositionProperty();
+        // Sample positions every minute from start to stop.
+        const minutes = Math.round(Cesium.JulianDate.secondsDifference(stop,start)/60);
+        for (let i=0; i<=minutes; i++) {
+          const time = Cesium.JulianDate.addMinutes(start, i, new Cesium.JulianDate());
+          const jsDate = Cesium.JulianDate.toDate(time);
+          const pv = satellite.propagate(
+            satrec,
+            jsDate.getUTCFullYear(),
+            jsDate.getUTCMonth() + 1,
+            jsDate.getUTCDate(),
+            jsDate.getUTCHours(),
+            jsDate.getUTCMinutes(),
+            jsDate.getUTCSeconds(),
+            jsDate.getUTCMilliseconds()
+          );
+          // Project addition: report invalid propagation instead of skipping it.
+          if (!pv.position || satrec.error) {
+            throw new Error(`${name}: propagation failed`);
+          }
+          const gmst = satellite.gstime(jsDate);
+          const pos = eciToCesium(pv.position, gmst);
+          position.addSample(time, pos);
+        }
+        position.setInterpolationOptions({
+          interpolationAlgorithm: Cesium.LagrangePolynomialApproximation,
+          interpolationDegree: 5
+        });
+        return viewer.entities.add({
+          name: name,
+          availability: new Cesium.TimeIntervalCollection([
+            new Cesium.TimeInterval({ start, stop })
+          ]),
+          position: position,
+          // Tracked camera offset (east, north, up) in meters.
+          viewFrom: new Cesium.Cartesian3(0, -600_000, 3_400_000),
+          trackingReferenceFrame: Cesium.TrackingReferenceFrame.ENU,
+          point: { pixelSize: 10, color: color },
+          label: {
+            text: name,
+            font: "14px sans-serif",
+            fillColor: color,
+            showBackground: true,
+            backgroundColor: new Cesium.Color(0, 0, 0, 0.5),
+            pixelOffset: new Cesium.Cartesian2(0, -20)
+          },
+          path: {
+            show: true,
+            leadTime: 0,
+            trailTime: 60 * 10,
+            width: 2,
+            material: color
+          },
+          description: info
+        });
+      }
+
+      // Sun position in ECI (km)
+      function sunPositionEci(date) {
+        const time = Cesium.JulianDate.fromDate(date);
+        const sunMeters = Cesium.Simon1994PlanetaryPositions
+          .computeSunPositionInEarthInertialFrame(time);
+        return Cesium.Cartesian3.divideByScalar(
+          sunMeters, 1000, new Cesium.Cartesian3()
+        );
+      }
+
+      // Sun position ECEF (m)
+      function sunPositionFixed(time) {
+        const rotation = Cesium.Transforms.computeIcrfToFixedMatrix(time);
+        if (!rotation) return undefined;
+        const date = Cesium.JulianDate.toDate(time);
+        const sunEci = sunPositionEci(date);
+        const sunEciMeters = new Cesium.Cartesian3(
+          sunEci.x * 1000,
+          sunEci.y * 1000,
+          sunEci.z * 1000
+        );
+        return Cesium.Matrix3.multiplyByVector(
+          rotation, sunEciMeters, new Cesium.Cartesian3()
+        );
+      }
+
+      // Nadir-pointing sensor frame model
+      function getSensorFrame(position) {
+        const z = Cesium.Cartesian3.normalize(position, new Cesium.Cartesian3());
+        const reference = Math.abs(z.z) < 0.99 ? Cesium.Cartesian3.UNIT_Z : Cesium.Cartesian3.UNIT_Y;
+        const x = Cesium.Cartesian3.cross(reference, z, new Cesium.Cartesian3());
+        Cesium.Cartesian3.normalize(x, x);
+        const y = Cesium.Cartesian3.cross(z, x, new Cesium.Cartesian3());
+        const boresight = Cesium.Cartesian3.negate(z, new Cesium.Cartesian3());
+
+        const squareX = Cesium.Cartesian3.add(x, y, new Cesium.Cartesian3());
+        const squareY = Cesium.Cartesian3.subtract(y, x, new Cesium.Cartesian3());
+        Cesium.Cartesian3.multiplyByScalar(squareX, Math.SQRT1_2, squareX);
+        Cesium.Cartesian3.multiplyByScalar(squareY, Math.SQRT1_2, squareY);
+        const axes = new Cesium.Matrix3();
+        Cesium.Matrix3.setColumn(axes, 0, squareX, axes);
+        Cesium.Matrix3.setColumn(axes, 1, squareY, axes);
+        Cesium.Matrix3.setColumn(axes, 2, z, axes);
+        return { x, y, boresight, orientation: Cesium.Quaternion.fromRotationMatrix(axes) };
+      }
+
+      // Determine whether a target is within the observer's square FOV
+      function isTargetInFov(observerPosition, targetPosition, frame) {
+        const direction = Cesium.Cartesian3.subtract(targetPosition, observerPosition, new Cesium.Cartesian3());
+        const depth = Cesium.Cartesian3.dot(direction, frame.boresight);
+        const halfWidth = depth*Math.tan(sensorParameters.halfAngleRad);
+        return depth > 0 && Math.abs(Cesium.Cartesian3.dot(direction, frame.x)) <= halfWidth &&
+          Math.abs(Cesium.Cartesian3.dot(direction, frame.y)) <= halfWidth;
+      }
+
+      // Determine whether a target is within a conical field of view.
+      // This is used for overexposure checks
+      function isTargetInCone(origin, point, axis, halfAngleRad) {
+        const direction = Cesium.Cartesian3.subtract(point, origin, new Cesium.Cartesian3());
+        if (Cesium.Cartesian3.magnitudeSquared(direction) === 0) return false;
+        Cesium.Cartesian3.normalize(direction, direction);
+        return Cesium.Cartesian3.dot(axis, direction) >= Math.cos(halfAngleRad);
+      }
+
+      // Check if the target is occluded by the Earth with respect to the observer
+      function isTargetOccluded(obsPos,trgtPos) {
+        const radii = Cesium.Ellipsoid.WGS84.radii;
+        const R_E_M = radii.x;
+        const E_E = Math.sqrt(1 - (radii.z / radii.x) ** 2);
+        const direction = Cesium.Cartesian3.subtract(trgtPos,obsPos,new Cesium.Cartesian3());
+        const d_l_x = direction.x;
+        const d_l_y = direction.y;
+        const d_l_z = direction.z;
+        const c_l_x = obsPos.x;
+        const c_l_y = obsPos.y;
+        const c_l_z = obsPos.z;
+
+        const a = d_l_x**2 + d_l_y**2 + (d_l_z**2)/(1-E_E**2)
+        if (a === 0) return false;
+        const b = 2*(d_l_x*c_l_x + d_l_y*c_l_y + d_l_z*c_l_z/(1-E_E**2))
+        const c = c_l_x**2 + c_l_y**2 + (c_l_z**2)/(1-E_E**2) - R_E_M**2
+
+        const discr = b**2 - 4*a*c
+        if (discr >= 0.0) {
+          const d1 = (-b - Math.sqrt(discr))/(2*a)
+          const d2 = (-b + Math.sqrt(discr))/(2*a) 
+
+          return (d1 >= 0 && d1 <= 1) ||
+                  (d2 >= 0 && d2 <= 1);
+        }
+        return false;
+      }
+
+      // Check if the Sun is overexposing the sensor
+      function isSunOverexposed(position, sun, boresight) {
+        return isTargetInCone(position, sun, boresight, overexposureAngles.sun);
+      }
+
+      // Check if the sunlit side of Earth is overexposing the sensor
+      function isEarthOverexposed(position, sun, boresight) {
+        const earthToSun = Cesium.Cartesian3.normalize(sun, new Cesium.Cartesian3());
+        const sunlit = isTargetInCone(Cesium.Cartesian3.ZERO, position, earthToSun, Math.PI/2);
+        const earthInCone = isTargetInCone(position, Cesium.Cartesian3.ZERO, boresight, overexposureAngles.earth);
+        return sunlit && earthInCone;
+      }
+
+      // Compute magnitude of target as seen by the observer
+      function targetMagnitude(observerPosition, targetPosition, sun, radiusM, reflectivity) {
+        if (!Number.isFinite(radiusM) || radiusM <= 0 || !Number.isFinite(reflectivity) || reflectivity < 0) {
+          throw new Error("Invalid target radius or reflectivity");
+        }
+        const towardObserver = Cesium.Cartesian3.subtract(observerPosition, targetPosition, new Cesium.Cartesian3());
+        const towardSun = Cesium.Cartesian3.subtract(sun, targetPosition, new Cesium.Cartesian3());
+        const distance = Cesium.Cartesian3.magnitude(towardObserver);
+        const sunDistance = Cesium.Cartesian3.magnitude(towardSun);
+        if (!Number.isFinite(distance) || distance <= radiusM || !Number.isFinite(sunDistance) || sunDistance === 0) {
+          throw new Error("Invalid target geometry");
+        }
+
+        // Check if target is occluded, and return infinite magnitude if occluded
+        if (isTargetOccluded(targetPosition, sun)) return Infinity;
+        Cesium.Cartesian3.normalize(towardObserver, towardObserver);
+        Cesium.Cartesian3.normalize(towardSun, towardSun);
+
+        // Calculate phase angle between observer and sun with respect to the target
+        const alpha = Math.acos(Cesium.Math.clamp(Cesium.Cartesian3.dot(towardObserver, towardSun), -1, 1));
+        let phase = 0;
+
+        // Calculate phase function for the target Lambertian sphere model (irradiance scaling factor)
+        if (alpha < Math.PI) {
+          const numerator = Math.sin(alpha) + (Math.PI - alpha)*Math.cos(alpha);
+          phase = Math.max(0, numerator/Math.PI);
+        }
+
+        // Compute reflected irradiance from target as seen by the observer
+        const reflectedIrradiance = SOLAR_IRRADIANCE_W_M2*reflectivity*(radiusM/distance)**2*phase;
+
+        // Compute apparent magnitude; return infinite magnitude if target is undetectable
+        return reflectedIrradiance === 0 ? Infinity : -26.74 - 2.5*Math.log10(reflectedIrradiance/SOLAR_IRRADIANCE_W_M2);
+      }
+
+      // Graphics
+      function createObserverGraphics(observer) {
+        // Create the observer sensor status text in the overlay
+        const row = document.createElement("div");
+        row.appendChild(document.createTextNode(`${observer.name} sensor: `));
+        observer.status = document.createElement("span");
+        observer.status.textContent = "Unavailable";
+        row.appendChild(observer.status);
+        document.getElementById("sensorStatuses").appendChild(row);
+        // Set initial dimensions before updating the sensor position and FOV
+        observer.fovLengthM = 1;
+        observer.fovRadiusM = 1;
+        observer.fov = viewer.entities.add({
+          name: `${observer.name} sensor FOV`, show: false,
+          availability: observer.entity.availability,
+          cylinder: {
+            // Read the current dimensions each update so the FOV can change during playback
+            length: new Cesium.CallbackProperty(() => observer.fovLengthM, false),
+            bottomRadius: new Cesium.CallbackProperty(() => observer.fovRadiusM, false),
+            // A zero top radius and four sides form the square sensor pyramid
+            topRadius: 0, slices: 4, numberOfVerticalLines: 4,
+            material: Cesium.Color.CYAN.withAlpha(0.12),
+            outline: true, outlineColor: Cesium.Color.CYAN.withAlpha(0.6)
+          }
+        });
+        // Create a green detection line for each observer-target pair, initially hidden
+        observer.lines = {};
+        for (const target of targets) {
+          observer.lines[target.name] = viewer.entities.add({
+            name: `${observer.name} to ${target.name}: detected`, show: false,
+            availability: target.entity.availability,
+            polyline: {
+              positions: new Cesium.CallbackProperty(time => {
+                // Connect the current satellite positions when both are available
+                const from = observer.entity.position.getValue(time);
+                const to = target.entity.position.getValue(time);
+                return from && to ? [from, to] : [];
+              }, false),
+              width: 2, material: Cesium.Color.LIME, arcType: Cesium.ArcType.NONE
+            }
+          });
+        }
+      }
+
+      function updateFovGraphic(observer, frame) {
+        // Place the pyramid center halfway along its length from the observer
+        const radius = Cesium.Cartesian3.magnitude(observer.position);
+        const offset = Cesium.Cartesian3.multiplyByScalar(frame.boresight, radius, new Cesium.Cartesian3());
+        observer.fov.position = Cesium.Cartesian3.add(observer.position, offset, new Cesium.Cartesian3());
+        // Align the pyramid with the nadir-pointing sensor frame
+        observer.fov.orientation = frame.orientation;
+        observer.fovLengthM = 2*radius;
+        // Convert square half-width to the corner radius used by the four-sided cylinder
+        observer.fovRadiusM = Math.SQRT2*observer.fovLengthM*Math.tan(sensorParameters.halfAngleRad);
+        observer.fov.show = true;
+      }
+
+      // Read a numeric input, keeping the previous value if the field is invalid or empty
+      function readInput(id, previousValue) {
+        const input = document.getElementById(id);
+        return input.checkValidity() && Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : previousValue;
+      }
+
+      // Update the shared observer sensor settings from the input fields
+      function readSensorParameters() {
+        // Convert the full FOV in degrees to a half-angle in radians
+        const fullFov = readInput("sensorFov", Cesium.Math.toDegrees(sensorParameters.halfAngleRad)*2);
+        sensorParameters.halfAngleRad = Cesium.Math.toRadians(fullFov/2);
+        // Read the upper magnitude limit and convert exclusion angles to radians
+        sensorParameters.limitingMagnitude = readInput("limitingMagnitude", sensorParameters.limitingMagnitude);
+        overexposureAngles.sun = Cesium.Math.toRadians(readInput("sunExclusionAngle", Cesium.Math.toDegrees(overexposureAngles.sun)));
+        overexposureAngles.earth = Cesium.Math.toRadians(readInput("earthExclusionAngle", Cesium.Math.toDegrees(overexposureAngles.earth)));
+      }
+
+      // Select from list of observer satellites to follow with the camera
+      function followSatellite(name) {
+        const observer = observers.find(sat => sat.name === name);
+        if (observer) {
+          viewer.camera.cancelFlight(); // cancel any ongoing camera animation
+          viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+          viewer.trackedEntity = observer.entity;
+          viewer.selectedEntity = observer.entity;
+          satSelect.value = name;
+        }
+      }
+
+      // Button to reset camera view to Earth, showing all satellites
+      function showEarthView() {
+        viewer.trackedEntity = undefined;
+        viewer.selectedEntity = undefined;
+        satSelect.value = "";
+        viewer.camera.cancelFlight(); // cancel any ongoing camera animation
+        viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+        let radius = Cesium.Ellipsoid.WGS84.maximumRadius;
+        for (const observer of observers) {
+          const position = observer.entity.position.getValue(viewer.clock.currentTime);
+          if (position) radius = Math.max(radius, Cesium.Cartesian3.magnitude(position));
+        }
+        viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(Cesium.Cartesian3.ZERO, radius*1.15), {
+          duration: 1, offset: new Cesium.HeadingPitchRange(0, -Math.PI/2, 0)
+        });
+      }
+
+      // Select from a target satellite to view and edit its parameters
+      function showTargetParameters() {
+        const target = targets.find(sat => sat.name === targetSelect.value);
+        document.getElementById("targetRadius").value = target.radiusM;
+        document.getElementById("targetReflectivity").value = target.reflectivity;
+      }
+
+      // Update the target parameters from the input fields 
+      function updateTargetParameters() {
+        const target = targets.find(sat => sat.name === targetSelect.value);
+        target.radiusM = readInput("targetRadius", target.radiusM);
+        target.reflectivity = readInput("targetReflectivity", target.reflectivity);
+      }
+
+      // Define simulations start and stop times
+      const fixedDateUTC = new Date(Date.UTC(2026, 11, 1, 0, 0, 0)); // months are 0-indexed
+      const start = Cesium.JulianDate.fromDate(fixedDateUTC);
+      const stop = Cesium.JulianDate.addDays(start, 7, new Cesium.JulianDate());
+
+      // Set up the Cesium clock
+      viewer.clock.startTime = Cesium.JulianDate.clone(start);
+      viewer.clock.stopTime = Cesium.JulianDate.clone(stop);
+      viewer.clock.currentTime = Cesium.JulianDate.clone(start);
+      viewer.clock.clockRange = Cesium.ClockRange.CLAMPED;
+      viewer.clock.multiplier = 300;
+      viewer.clock.shouldAnimate = true;
+      viewer.timeline.zoomTo(start, stop);
+
+      // Parse the catalog and create the satellite entities.
+      sat_catalog.forEach(sat => {
+        const satrec = satellite.twoline2satrec(sat.tle1, sat.tle2);
+        const entity = createSatelliteEntity(satrec, sat.name, sat.color, start, stop, sat.info);
+        sat.entity = entity;
+      });
+
+      // Dropdown pattern, restricted to observer satellites for this project.
+      observers.forEach(observer => {
+        // Add the observer name to the camera selection dropdown
+        const opt = document.createElement("option");
+        opt.value = observer.name;
+        opt.textContent = observer.name;
+        satSelect.appendChild(opt);
+        // Create the observer sensor status, FOV, and detection lines
+        createObserverGraphics(observer);
+      });
+      targets.forEach(target => {
+        // Add the target name to the target parameter dropdown
+        const opt = document.createElement("option");
+        opt.value = target.name;
+        opt.textContent = target.name;
+        targetSelect.appendChild(opt);
+        // Create a table row for target status, magnitude, and time detected
+        const row = document.getElementById("pairResults").insertRow();
+        row.insertCell().textContent = target.name;
+        target.statusCell = row.insertCell();
+        target.magnitudeCell = row.insertCell();
+        target.timeCell = row.insertCell();
+        // Set the initial detection state and displayed values
+        target.detectedSeconds = 0;
+        target.wasDetected = false;
+        target.statusCell.textContent = "Undetected";
+        target.statusCell.className = "status-bad";
+        target.magnitudeCell.textContent = "N/A";
+        target.timeCell.textContent = "0.0";
+      });
+      // Call the camera and parameter functions when the user changes an input
+      satSelect.addEventListener("change", () => followSatellite(satSelect.value));
+      document.getElementById("earthView").addEventListener("click", showEarthView);
+      targetSelect.addEventListener("change", showTargetParameters);
+      document.getElementById("targetRadius").addEventListener("input", updateTargetParameters);
+      document.getElementById("targetReflectivity").addEventListener("input", updateTargetParameters);
+      // Read the initial settings and follow the first observer satellite
+      readSensorParameters();
+      showTargetParameters();
+      followSatellite(observers[0].name);
+      // Load the rotation data used to convert the Sun position to ECEF
+      Cesium.Transforms.preloadIcrfFixed(new Cesium.TimeInterval({ start, stop }))
+        .catch(error => console.error("Unable to load Sun frame data", error));
+
+      // Count simulated seconds, not rendered frames. Rewind/loop resets the totals.
+      let previousTime;
+      let previousWallTime;
+      function updateDetectionTime(time) {
+        // Compare elapsed simulation time with elapsed real time
+        const wallTime = performance.now();
+        const elapsed = previousTime ? Cesium.JulianDate.secondsDifference(time, previousTime) : 0;
+        const wallElapsed = previousWallTime === undefined ? 0 : (wallTime-previousWallTime)/1000;
+        // Only count normal playback, ignoring large forward jumps on the timeline
+        const playing = elapsed > 0 && viewer.clock.shouldAnimate && viewer.clock.canAnimate &&
+          elapsed <= Math.max(1, wallElapsed*Math.abs(viewer.clock.multiplier)*1.5 + 0.1);
+        for (const target of targets) {
+          // Reset on rewind, otherwise add time if the target was previously detected
+          if (elapsed < 0) target.detectedSeconds = 0;
+          else if (playing && target.wasDetected) target.detectedSeconds += elapsed;
+        }
+        // Save the current times for comparison during the next update
+        previousTime = Cesium.JulianDate.clone(time, previousTime);
+        previousWallTime = wallTime;
+      }
+
+      // Main update: positions -> sensor checks -> target checks -> results.
+      function updateScene(scene, time) {
+        // Read sensor settings, update time detected, and get the Sun position
+        readSensorParameters();
+        updateDetectionTime(time);
+        const sun = sunPositionFixed(time);
+        // Get target positions and clear the results from the previous update
+        for (const target of targets) {
+          target.position = target.entity.position.getValue(time);
+          target.bestMagnitude = Infinity;
+          target.error = "";
+        }
+        for (const observer of observers) {
+          // Get the observer position and clear its previous status and detection lines
+          observer.position = observer.entity.position.getValue(time);
+          observer.fov.show = false;
+          observer.status.textContent = "Unavailable";
+          observer.status.className = "";
+          for (const line of Object.values(observer.lines)) line.show = false;
+          if (!observer.position) continue;
+
+          // Point the sensor at nadir and update the square FOV graphic
+          const frame = getSensorFrame(observer.position);
+          updateFovGraphic(observer, frame);
+          if (!sun) continue;
+          // Check for overexposure from the Sun or the sunlit side of Earth
+          const overexposed = isSunOverexposed(observer.position, sun, frame.boresight) ||
+            isEarthOverexposed(observer.position, sun, frame.boresight);
+          observer.status.textContent = overexposed ? "Overexposed" : "Ready";
+          observer.status.className = overexposed ? "status-bad" : "status-good";
+
+          for (const target of targets) {
+            // Check magnitude, field of view, Earth occlusion, and sensor availability
+            if (!target.position) continue;
+            try {
+              const magnitude = targetMagnitude(observer.position, target.position, sun, target.radiusM, target.reflectivity);
+              const insideFov = isTargetInFov(observer.position, target.position, frame);
+              const earthBlocked = isTargetOccluded(observer.position, target.position);
+              const brightEnough = Number.isFinite(magnitude) && magnitude <= sensorParameters.limitingMagnitude;
+              const detected = insideFov && !earthBlocked && !overexposed && brightEnough;
+              // Show the detection line and retain the brightest successful observation
+              observer.lines[target.name].show = detected;
+              if (detected) target.bestMagnitude = Math.min(target.bestMagnitude, magnitude);
+            } catch (error) {
+              // Save calculation errors for the target status tooltip
+              target.error = error.message;
+            }
+          }
+        }
+        for (const target of targets) {
+          // Update the table if any observer detected the target
+          const detected = Number.isFinite(target.bestMagnitude);
+          // Save this detection state for the next time interval
+          target.wasDetected = detected;
+          target.statusCell.textContent = detected ? "Detected" : "Undetected";
+          target.statusCell.className = detected ? "status-good" : "status-bad";
+          target.statusCell.title = detected ? "" : target.error;
+          // Show magnitude to one decimal place and convert time detected to hours
+          target.magnitudeCell.textContent = detected ? target.bestMagnitude.toFixed(1) : "N/A";
+          target.timeCell.textContent = (target.detectedSeconds/3600).toFixed(1);
+        }
+      }
+      viewer.scene.preUpdate.addEventListener(updateScene);
+
+    </script>
+  </body>
+</html>

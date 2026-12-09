@@ -147,7 +147,7 @@ The application is contained in [final-part-1.html](final-part-1.html). The main
 
 ## Supporting Documents
 
-Create a Cesium ion access token in your [Cesium ion account](https://ion.cesium.com/tokens). In your local copy of `final-part-1.html`, replace `INSERT ACCESS TOKEN HERE` in `Cesium.Ion.defaultAccessToken` with your token. Restrict the token to the required assets and allowed application URLs. Keep your token out of commits and shared copies; restore the placeholder before publishing changes. If a token has been published, revoke it in Cesium ion and create a replacement.
+Create a Cesium ion access token in your [Cesium ion account](https://ion.cesium.com/tokens). In your local copy of `final-part-1.html`, replace `INSERT ACCESS TOKEN HERE` in `Cesium.Ion.defaultAccessToken` with your token.
 
 Run the application from this folder:
 

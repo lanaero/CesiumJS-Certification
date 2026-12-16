@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>CesiumJS Certification Part 1</title>
+    <title>CesiumJS Certification Part 2</title>
     <script src="https://cesium.com/downloads/cesiumjs/releases/1.133/Build/Cesium/Cesium.js"></script>
     <script src="https://unpkg.com/satellite.js@5.0.0/dist/satellite.min.js"></script>
     <link href="https://cesium.com/downloads/cesiumjs/releases/1.133/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
@@ -48,6 +48,13 @@
       <button id="earthView" type="button">Earth View</button>
       <fieldset>
       <legend>Observers</legend>
+      <label for="pointingMode">Sensor pointing:</label>
+      <select id="pointingMode">
+        <option value="nadir">Nadir</option>
+        <option value="prograde">Prograde equatorial limb</option>
+        <option value="retrograde">Retrograde equatorial limb</option>
+      </select>
+      <br>
       <label for="sensorFov">Square camera FOV per side (degrees):</label>
       <input id="sensorFov" type="number" min="0.1" max="179" step="0.1" value="20" required>
       <br>
@@ -75,9 +82,12 @@
         <thead><tr><th>Target</th><th>Status</th><th>Magnitude</th><th>Time detected (h)</th></tr></thead>
         <tbody id="pairResults"></tbody>
       </table>
+      <button id="downloadText" type="button">Download Text Log</button>
+      <button id="resetAnalysis" type="button">Reset and Restart</button>
       </fieldset>
     </div>
     <script type="module">
+      // INPUT EDITS BELOW: Cesium access token
       Cesium.Ion.defaultAccessToken = 'INSERT ACCESS TOKEN HERE';
 
       const viewer = new Cesium.Viewer("cesiumContainer", {
@@ -323,14 +333,31 @@
         );
       }
 
-      // Nadir-pointing sensor frame model
+      // Nadir or equatorial limb-pointing sensor frame model
       function getSensorFrame(position) {
-        const z = Cesium.Cartesian3.normalize(position, new Cesium.Cartesian3());
+        const mode = document.getElementById("pointingMode").value;
+        let aimPoint = Cesium.Cartesian3.ZERO;
+        if (mode !== "nadir") {
+          // Find the tangent point on the Earth's equator (latitude 0 degrees)
+          const radius = Cesium.Ellipsoid.WGS84.radii.x;
+          const distance = Math.hypot(position.x, position.y);
+          if (distance <= radius) throw new Error("Equatorial limb pointing is unavailable");
+          const longitude = Math.atan2(position.y, position.x);
+          const offset = Math.acos(radius/distance);
+          // Prograde points east and retrograde points west for the GEO observers
+          const direction = mode === "prograde" ? 1 : -1;
+          const limbLongitude = longitude + direction*offset;
+          aimPoint = new Cesium.Cartesian3(
+            radius*Math.cos(limbLongitude), radius*Math.sin(limbLongitude), 0
+          );
+        }
+        const boresight = Cesium.Cartesian3.subtract(aimPoint, position, new Cesium.Cartesian3());
+        Cesium.Cartesian3.normalize(boresight, boresight);
+        const z = Cesium.Cartesian3.negate(boresight, new Cesium.Cartesian3());
         const reference = Math.abs(z.z) < 0.99 ? Cesium.Cartesian3.UNIT_Z : Cesium.Cartesian3.UNIT_Y;
         const x = Cesium.Cartesian3.cross(reference, z, new Cesium.Cartesian3());
         Cesium.Cartesian3.normalize(x, x);
         const y = Cesium.Cartesian3.cross(z, x, new Cesium.Cartesian3());
-        const boresight = Cesium.Cartesian3.negate(z, new Cesium.Cartesian3());
 
         const squareX = Cesium.Cartesian3.add(x, y, new Cesium.Cartesian3());
         const squareY = Cesium.Cartesian3.subtract(y, x, new Cesium.Cartesian3());
@@ -487,7 +514,7 @@
         const radius = Cesium.Cartesian3.magnitude(observer.position);
         const offset = Cesium.Cartesian3.multiplyByScalar(frame.boresight, radius, new Cesium.Cartesian3());
         observer.fov.position = Cesium.Cartesian3.add(observer.position, offset, new Cesium.Cartesian3());
-        // Align the pyramid with the nadir-pointing sensor frame
+        // Align the pyramid with the selected sensor frame
         observer.fov.orientation = frame.orientation;
         observer.fovLengthM = 2*radius;
         // Convert square half-width to the corner radius used by the four-sided cylinder
@@ -606,12 +633,15 @@
         target.magnitudeCell.textContent = "N/A";
         target.timeCell.textContent = "0.0";
       });
-      // Call the camera and parameter functions when the user changes an input
+      // Call the camera, parameter, download, and reset functions when the user changes an input or selects a button
       satSelect.addEventListener("change", () => followSatellite(satSelect.value));
       document.getElementById("earthView").addEventListener("click", showEarthView);
       targetSelect.addEventListener("change", showTargetParameters);
       document.getElementById("targetRadius").addEventListener("input", updateTargetParameters);
       document.getElementById("targetReflectivity").addEventListener("input", updateTargetParameters);
+      document.getElementById("downloadText").addEventListener("click", downloadTextLog);
+      document.getElementById("resetAnalysis").addEventListener("click", resetAnalysis);
+      document.getElementById("pointingMode").addEventListener("change", resetAnalysis);
       // Read the initial settings and follow the first observer satellite
       readSensorParameters();
       showTargetParameters();
@@ -662,9 +692,16 @@
           for (const line of Object.values(observer.lines)) line.show = false;
           if (!observer.position) continue;
 
-          // Point the sensor at nadir and update the square FOV graphic
-          const frame = getSensorFrame(observer.position);
-          updateFovGraphic(observer, frame);
+          // Point the sensor in the selected direction and update the square FOV graphic
+          let frame;
+          try {
+            frame = getSensorFrame(observer.position);
+            updateFovGraphic(observer, frame);
+          } catch (error) {
+            observer.status.textContent = error.message;
+            observer.status.className = "status-bad";
+            continue;
+          }
           if (!sun) continue;
           // Check for overexposure from the Sun or the sunlit side of Earth
           const overexposed = isSunOverexposed(observer.position, sun, frame.boresight) ||
@@ -703,6 +740,40 @@
           target.timeCell.textContent = (target.detectedSeconds/3600).toFixed(1);
         }
       }
+
+      // Download the total time detected for each target as a text file
+      function downloadTextLog() {
+        // Refresh the results before downloading the current totals
+        updateScene(viewer.scene, viewer.clock.currentTime);
+        let content = "";
+        for (const target of targets) {
+          content += `${target.name}: ${(target.detectedSeconds/3600).toFixed(1)} h\r\n`;
+        }
+        const blob = new Blob([content], { type: "text/plain;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "cesium-detection-log.txt";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      // Clear the detection times and restart playback with the current settings
+      function resetAnalysis() {
+        viewer.clock.shouldAnimate = false;
+        previousTime = undefined;
+        previousWallTime = undefined;
+        for (const target of targets) {
+          target.detectedSeconds = 0;
+          target.wasDetected = false;
+        }
+        viewer.clock.currentTime = Cesium.JulianDate.clone(start);
+        updateScene(viewer.scene, viewer.clock.currentTime);
+        viewer.clock.shouldAnimate = true;
+      }
+
       viewer.scene.preUpdate.addEventListener(updateScene);
 
     </script>

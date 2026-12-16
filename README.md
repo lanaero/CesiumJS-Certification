@@ -8,7 +8,7 @@
 
 ## Project Summary
 
-Electro-optical (EO) sensors on satellites in geostationary Earth orbit (GEO) could support space domain awareness (SDA) of objects in low Earth orbit (LEO). Observation opportunities depend on orbital geometry, illumination, and sensor limits. This project uses CesiumJS to demonstrate these constraints for three GEO observers and ten LEO targets. Each observer has an assumed square, nadir-pointing EO sensor. The application evaluates detection conditions and accumulates the time for which at least one observer detects each target. The analysis demonstrates preliminary LEO SDA capabilities under stated assumptions.
+Electro-optical (EO) sensors on satellites in geostationary Earth orbit (GEO) could support space domain awareness (SDA) of objects in low Earth orbit (LEO). Observation opportunities depend on orbital geometry, illumination, and sensor limits. This project uses CesiumJS to demonstrate these constraints for three GEO observers and ten LEO targets. Each observer has an assumed square EO sensor with nadir, prograde equatorial limb, and retrograde equatorial limb pointing modes. The application evaluates detection conditions and accumulates the time for which at least one observer detects each target. The analysis demonstrates preliminary LEO SDA capabilities under stated assumptions.
 
 ## Project Narrative
 
@@ -22,13 +22,13 @@ The objective is to demonstrate LEO SDA capabilities using EO sensors on GEO sat
 
 ### Development
 
-The application extends an earlier observer-target Earth-occultation model. Propagation, entity creation, Sun position, and camera controls were adapted from the course CesiumJS assignments. The project adds a square sensor model, exclusion checks, target brightness, and combined detection-time accounting. Satellite.js provides SGP4 propagation, and CesiumJS provides visualization and frame transformations.
+The application extends an earlier observer-target Earth-occultation model. Part 2 adds equatorial limb pointing, text logging, and reset/restart controls. Propagation, entity creation, Sun position, and camera controls were adapted from the course CesiumJS assignments. The project adds a square sensor model, exclusion checks, target brightness, and combined detection-time accounting. Satellite.js provides SGP4 propagation, and CesiumJS provides visualization and frame transformations.
 
 ### Result
 
-The final totals below cover **December 1, 2026, 00:00 UTC through December 8, 2026, 00:00 UTC**, using the default parameters. A target is counted once whenever at least one observer detects it.
+The Part 1 baseline totals below cover **December 1, 2026, 00:00 UTC through December 8, 2026, 00:00 UTC**, using the default nadir-pointing parameters. These totals have not been recalculated for Part 2 or either limb-pointing mode. A target is counted once whenever at least one observer detects it.
 
-The totals were calculated using the application functions and its 60-second sampled positions with degree-5 Lagrange interpolation. Detection was evaluated at the midpoint of each one-second interval. These are numerical model totals, rather than a recorded browser run.
+The totals were calculated using the application functions and its 60-second sampled positions with degree-5 Lagrange interpolation. Detection was evaluated at the midpoint of each one-second interval. These are numerical model totals, rather than a recorded browser run; the playback counter can differ slightly because it uses the preceding rendered update's detection state.
 
 | Target | Total time detected (h) |
 | --- | ---: |
@@ -58,11 +58,11 @@ All ten targets have observation opportunities during the seven-day interval. SE
 | ELEKTRO-L 4 | 55506 | 165.8° E |
 
 **Sensors.** The same default parameters apply to each observer.
-All parameters except for pointing direction and FOV shape can be changed in the application for all observers.
+Pointing mode and sensor parameters can be changed in the application for all observers. The FOV shape remains square.
 
 | Sensor parameter | Default value |
 | --- | --- |
-| Pointing direction | Nadir, toward Earth's center |
+| Pointing direction | Nadir (default), prograde equatorial limb, or retrograde equatorial limb |
 | Field-of-view shape | Square |
 | Full horizontal and vertical FOV | 20 degrees each |
 | Limiting apparent magnitude | 15 |
@@ -111,7 +111,7 @@ E_{\mathrm{observer}}
 \Phi(\alpha)=\frac{\sin\alpha+(\pi-\alpha)\cos\alpha}{\pi}.
 $$
 
-Here $a$ is the assumed reflectivity coefficient, $R$ is effective target radius, $d$ is observer-target distance, and $\alpha$ is the angle between the target-to-Sun and target-to-observer directions. Distances are in meters and the angle is in radians. Incident solar irradiance is 1366.1 W/m². If Earth blocks the target-to-Sun segment, reflected irradiance is zero.
+Here $a$ is the assumed reflectivity coefficient, $R$ is effective target radius, $d$ is observer-target distance, and $\alpha$ is the angle between the target-to-Sun and target-to-observer directions. Distances are in meters and the angle is in radians. Incident solar irradiance is 1366.1 W/m² from Lecture 11, page 14. If Earth blocks the target-to-Sun segment, reflected irradiance is zero.
 
 Apparent magnitude is calculated using
 
@@ -131,35 +131,68 @@ Zero reflected irradiance gives infinite magnitude. A target is detected by an o
 - The sunlit-Earth hemisphere is outside the boresight overexposure exclusion cone.
 
 Earth occultation uses the WGS84 ellipsoid.
+
+### Sensor Pointing
+
+All observers use the same pointing mode. Nadir points toward Earth's center. Prograde and retrograde point toward the eastern and western limbs at latitude 0 degrees. The pointing direction is updated from each observer's position and is used for the FOV graphic and detection checks. Sensor slew limits are not modeled.
+
+For equatorial radius `a` and observer position `(x, y, z)`, let `rho = sqrt(x*x + y*y)`. The tangent longitudes are `atan2(y, x) +/- acos(a/rho)`. The aim point is `(a*cos(longitude), a*sin(longitude), 0)`. The boresight points from the observer to this point. The sunlit-Earth exclusion check still uses a cone toward Earth's center.
+
 ### System Design Diagram
 
 ![System design diagram](images/system-design.png)
 
-The application is contained in [final-part-1.html](final-part-1.html). The main functions are:
+The application is contained in [final-part-2.html](final-part-2.html). The diagram is also available as an [editable vector image](images/system-design.svg). The main functions are:
 
 | Function | Purpose |
 | --- | --- |
 | createSatelliteEntity(), eciToCesium() | Sample and display propagated Earth-fixed positions |
 | sunPositionFixed() | Transform the Sun position into Earth-fixed meters |
-| getSensorFrame(), isTargetInFov() | Define nadir pointing and test square sensor coverage |
+| getSensorFrame(), isTargetInFov() | Define the selected pointing direction and test square sensor coverage |
 | isTargetOccluded(), targetMagnitude() | Check Earth blockage and estimate target brightness |
 | updateScene(), updateDetectionTime() | Update detection graphics, status, and accumulated time |
+| downloadTextLog() | Download the total time detected for each target as a text file |
+| resetAnalysis() | Clear results and restart the simulation with the selected settings |
 
 ## Supporting Documents
 
-Create a Cesium ion access token in your [Cesium ion account](https://ion.cesium.com/tokens). In your local copy of `final-part-1.html`, replace `INSERT ACCESS TOKEN HERE` in `Cesium.Ion.defaultAccessToken` with your token.
+Create a Cesium ion access token in your [Cesium ion account](https://ion.cesium.com/tokens). In your local copy of `final-part-2.html`, replace `INSERT ACCESS TOKEN HERE` in `Cesium.Ion.defaultAccessToken` with your token.
 
 Run the application from this folder:
 
     python -m http.server 8000
 
-Open [localhost:8000/final-part-1.html](http://localhost:8000/final-part-1.html). Internet access is required for the libraries, imagery, and frame data. Use the observer dropdown or **Earth View** for navigation. Green rays indicate detections; undetected targets display N/A for magnitude. The target dropdown selects parameters to edit.
+Open [localhost:8000/final-part-2.html](http://localhost:8000/final-part-2.html). Internet access is required for the libraries, imagery, and frame data. Use the observer dropdown or **Earth View** for navigation. Green rays indicate detections; undetected targets display N/A for magnitude. The target dropdown selects parameters to edit. A hosted demonstration has not yet been added.
+
+Select a pointing mode in the Observers panel. Changing the mode resets the detection times and restarts the simulation. After changing other parameters, use **Reset and Restart** to run the analysis again with the current settings.
+
+Use **Download Text Log** to save each target's total detection time in hours to `cesium-detection-log.txt`. Save the results before resetting or rewinding. Detection times use the same playback counter as Part 1.
+
+![Application in nadir-pointing mode](images/demo.png)
+
+Application in nadir-pointing mode, showing GEO observers, sensor FOVs, LEO targets, and accumulated detection times.
 
 Sources: [CelesTrak TLEs](https://celestrak.org/NORAD/elements/)
 
 ## Next Steps
 
 Further additions to this project should include:
-- Data logging to a .txt or .csv file
-- Additional search profiles (currently just nadir-pointing)
+- Compare detection results for the three pointing modes
+- Add sensor slew limits and additional search profiles
 - Basic triangulation demonstration to localize target satellites
+
+## Part 2 Addendum
+
+### Feedback Status
+
+As of December 15, 2026, I have not received feedback on Part 1 or from the Cesium team. Three improvements were made for Part 2.
+
+### Improvements and Motivation
+
+1. **Pointing modes.** Added prograde and retrograde pointing toward Earth's limb at the equator. These modes allow detection times to be compared with the original nadir-pointing mode.
+2. **Text file output.** Added a button to download the total detection time for each target. This allows results to be saved and compared.
+3. **Reset button.** Added a button to clear detection times and restart the simulation with the current settings. This makes it easier to run the analysis again after changing parameters.
+
+### Certification Submission
+
+The updated project has not yet been submitted for certification. Proof of submission and a hosted demonstration have not yet been added.

@@ -162,7 +162,7 @@ Run the application from this folder:
 
     python -m http.server 8000
 
-Open [localhost:8000/final-part-2.html](http://localhost:8000/final-part-2.html). Internet access is required for the libraries, imagery, and frame data. Use the observer dropdown or **Earth View** for navigation. Green rays indicate detections; undetected targets display N/A for magnitude. The target dropdown selects parameters to edit. A hosted demonstration has not yet been added.
+Open [localhost:8000/final-part-2.html](http://localhost:8000/final-part-2.html). Internet access is required for the libraries, imagery, and frame data. Use the observer dropdown or **Earth View** for navigation. Green rays indicate detections; undetected targets display N/A for magnitude. The target dropdown selects parameters to edit.
 
 Select a pointing mode in the Observers panel. Changing the mode resets the detection times and restarts the simulation. After changing other parameters, use **Reset and Restart** to run the analysis again with the current settings.
 
@@ -195,4 +195,4 @@ As of December 15, 2026, I have not received feedback on Part 1 or from the Cesi
 
 ### Certification Submission
 
-The updated project has not yet been submitted for certification. Proof of submission and a hosted demonstration have not yet been added.
+The updated project has been submitted for Cesium certification.
